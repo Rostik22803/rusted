@@ -295,25 +295,27 @@ end
 
 local function refreshCaches()
     local now = os.clock()
-    if now - LastCacheScan < 0.5 then return end
+    if now - LastCacheScan < 0.6 then return end
     LastCacheScan = now
 
     table.clear(BotCache)
     table.clear(LootCache)
 
     local myChar = LocalPlayer.Character
-    for _, obj in ipairs(Workspace:GetChildren()) do
-        if obj ~= myChar and obj:IsA("Model") then
-            local hum = obj:FindFirstChildOfClass("Humanoid")
-            if hum and hum.Health > 0 and not Players:GetPlayerFromCharacter(obj) then
-                table.insert(BotCache, obj)
-            elseif Config.ESP.LootEnabled then
-                local cat = classifyLoot(obj.Name)
-                if cat and Config.ESP.LootTypes[cat] then
-                    local part = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
-                    if part then
-                        table.insert(LootCache, { Name = obj.Name, Category = cat, Part = part })
-                    end
+    local seenBots = {}
+    for _, obj in ipairs(Workspace:GetDescendants()) do
+        if obj:IsA("Humanoid") and obj.Health > 0 then
+            local model = obj.Parent
+            if model and model:IsA("Model") and model ~= myChar and not seenBots[model] and not Players:GetPlayerFromCharacter(model) then
+                seenBots[model] = true
+                table.insert(BotCache, model)
+            end
+        elseif Config.ESP.LootEnabled and obj:IsA("Model") and obj ~= myChar then
+            local cat = classifyLoot(obj.Name)
+            if cat and Config.ESP.LootTypes[cat] then
+                local part = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
+                if part then
+                    table.insert(LootCache, { Name = obj.Name, Category = cat, Part = part })
                 end
             end
         end
@@ -363,6 +365,7 @@ local function getClosestTarget()
 end
 
 --// Chams (Highlight + ViewModel)
+local LastChamUpdate = 0
 local function updateChams()
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and plr.Character then
@@ -383,20 +386,24 @@ local function updateChams()
         end
     end
 
-    -- ViewModel Hands & Weapon
+    -- ViewModel Hands & Weapon (runs on Camera children & equipped Tool)
     if Config.Chams.Hands or Config.Chams.Weapon then
         for _, child in ipairs(Camera:GetChildren()) do
             if child:IsA("Model") then
                 for _, desc in ipairs(child:GetDescendants()) do
-                    if desc:IsA("BasePart") then
+                    if desc:IsA("SurfaceAppearance") then
+                        desc:Destroy()
+                    elseif desc:IsA("BasePart") then
                         local low = string.lower(desc.Name)
-                        local isHand = string.find(low, "arm") or string.find(low, "hand")
+                        local isHand = string.find(low, "arm") or string.find(low, "hand") or string.find(low, "sleeve") or string.find(low, "glove")
                         if isHand and Config.Chams.Hands then
                             desc.Color = Config.Chams.HandsColor
                             desc.Material = Config.Chams.HandsMaterial
+                            if desc:IsA("MeshPart") then desc.TextureID = "" end
                         elseif not isHand and Config.Chams.Weapon then
                             desc.Color = Config.Chams.WeaponColor
                             desc.Material = Config.Chams.WeaponMaterial
+                            if desc:IsA("MeshPart") then desc.TextureID = "" end
                         end
                     end
                 end
@@ -512,6 +519,12 @@ RunService.RenderStepped:Connect(function(dt)
     applyEnvironment()
     updateNoRecoil()
     updateAutoActions()
+    if os.clock() - LastChamUpdate > 0.4 then
+        LastChamUpdate = os.clock()
+        if Config.Chams.Enemy or Config.Chams.Hands or Config.Chams.Weapon then
+            updateChams()
+        end
+    end
 
     -- Freecam movement
     if Config.Misc.Freecam then
@@ -665,16 +678,21 @@ RunService.RenderStepped:Connect(function(dt)
         -- Skeleton
         if Config.ESP.Skeleton then
             local bones = char:FindFirstChild("UpperTorso") and R15_BONES or R6_BONES
-            for i, pair in ipairs(bones) do
+            for i = 1, #entry.Bones do
                 local line = entry.Bones[i]
-                local p1, p2 = char:FindFirstChild(pair[1]), char:FindFirstChild(pair[2])
-                if line and p1 and p2 then
-                    local v1, o1 = Camera:WorldToViewportPoint(p1.Position)
-                    local v2, o2 = Camera:WorldToViewportPoint(p2.Position)
-                    if o1 and o2 and v1.Z > 0 and v2.Z > 0 then
-                        line.From = Vector2.new(v1.X, v1.Y)
-                        line.To = Vector2.new(v2.X, v2.Y)
-                        line.Visible = true
+                local pair = bones[i]
+                if line and pair then
+                    local p1, p2 = char:FindFirstChild(pair[1]), char:FindFirstChild(pair[2])
+                    if p1 and p2 then
+                        local v1 = Camera:WorldToViewportPoint(p1.Position)
+                        local v2 = Camera:WorldToViewportPoint(p2.Position)
+                        if v1.Z > 0 and v2.Z > 0 then
+                            line.From = Vector2.new(v1.X, v1.Y)
+                            line.To = Vector2.new(v2.X, v2.Y)
+                            line.Visible = true
+                        else
+                            line.Visible = false
+                        end
                     else
                         line.Visible = false
                     end
@@ -689,14 +707,28 @@ RunService.RenderStepped:Connect(function(dt)
         end
     end
 
+    local seenKeys = {}
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
-            renderEntity("P_" .. plr.UserId, plr.Character, plr.Name, plr)
+            local k = "P_" .. plr.UserId
+            seenKeys[k] = true
+            renderEntity(k, plr.Character, plr.Name, plr)
         end
     end
     if Config.ESP.Bots then
         for i, bot in ipairs(BotCache) do
-            renderEntity("B_" .. i, bot, bot.Name .. " [BOT]", nil)
+            local k = "B_" .. i
+            seenKeys[k] = true
+            renderEntity(k, bot, bot.Name .. " [BOT]", nil)
+        end
+    end
+    for k, entry in pairs(PlayerESP) do
+        if not seenKeys[k] then
+            hideESPEntry(entry)
+            if IconPool[k] then
+                IconPool[k].Weapon.Visible = false
+                IconPool[k].Armor.Visible = false
+            end
         end
     end
 
