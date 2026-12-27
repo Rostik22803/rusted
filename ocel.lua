@@ -188,6 +188,7 @@ local DrawingAvailable = (Drawing ~= nil)
 local function newDraw(kind, props)
     if not DrawingAvailable then return nil end
     local d = Drawing.new(kind)
+    d.Transparency = 1
     for k, v in pairs(props) do
         d[k] = v
     end
@@ -229,14 +230,15 @@ end
 
 local function hideESPEntry(entry)
     if not entry then return end
-    if entry.Box then entry.Box.Visible = false end
-    if entry.BoxOutline then entry.BoxOutline.Visible = false end
-    if entry.Name then entry.Name.Visible = false end
-    if entry.Info then entry.Info.Visible = false end
-    if entry.HealthBg then entry.HealthBg.Visible = false end
-    if entry.HealthBar then entry.HealthBar.Visible = false end
+    local off = Vector2.new(-9999, -9999)
+    if entry.Box then entry.Box.Visible = false entry.Box.Position = off end
+    if entry.BoxOutline then entry.BoxOutline.Visible = false entry.BoxOutline.Position = off end
+    if entry.Name then entry.Name.Visible = false entry.Name.Position = off end
+    if entry.Info then entry.Info.Visible = false entry.Info.Position = off end
+    if entry.HealthBg then entry.HealthBg.Visible = false entry.HealthBg.From = off entry.HealthBg.To = off end
+    if entry.HealthBar then entry.HealthBar.Visible = false entry.HealthBar.From = off entry.HealthBar.To = off end
     for _, b in ipairs(entry.Bones) do
-        if b then b.Visible = false end
+        if b then b.Visible = false b.From = off b.To = off end
     end
 end
 
@@ -293,33 +295,47 @@ local function classifyLoot(name)
     return nil
 end
 
-local function refreshCaches()
-    local now = os.clock()
-    if now - LastCacheScan < 0.6 then return end
-    LastCacheScan = now
-
-    table.clear(BotCache)
-    table.clear(LootCache)
-
+--// Event-driven Bot & Loot Tracker (Zero FPS drop)
+local SeenBots = {}
+local function tryAddObject(obj)
     local myChar = LocalPlayer.Character
-    local seenBots = {}
-    for _, obj in ipairs(Workspace:GetDescendants()) do
-        if obj:IsA("Humanoid") and obj.Health > 0 then
-            local model = obj.Parent
-            if model and model:IsA("Model") and model ~= myChar and not seenBots[model] and not Players:GetPlayerFromCharacter(model) then
-                seenBots[model] = true
-                table.insert(BotCache, model)
-            end
-        elseif Config.ESP.LootEnabled and obj:IsA("Model") and obj ~= myChar then
-            local cat = classifyLoot(obj.Name)
-            if cat and Config.ESP.LootTypes[cat] then
-                local part = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
-                if part then
-                    table.insert(LootCache, { Name = obj.Name, Category = cat, Part = part })
-                end
+    if obj:IsA("Humanoid") and obj.Health > 0 then
+        local model = obj.Parent
+        if model and model:IsA("Model") and model ~= myChar and not SeenBots[model] and not Players:GetPlayerFromCharacter(model) then
+            SeenBots[model] = true
+            table.insert(BotCache, model)
+        end
+    elseif obj:IsA("Model") and obj ~= myChar then
+        local cat = classifyLoot(obj.Name)
+        if cat then
+            local part = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
+            if part then
+                table.insert(LootCache, { Name = obj.Name, Category = cat, Part = part, Model = obj })
             end
         end
     end
+end
+
+Workspace.DescendantAdded:Connect(tryAddObject)
+Workspace.DescendantRemoving:Connect(function(obj)
+    if SeenBots[obj] then
+        SeenBots[obj] = nil
+        for i = #BotCache, 1, -1 do
+            if BotCache[i] == obj then table.remove(BotCache, i) break end
+        end
+    end
+end)
+
+task.spawn(function()
+    local list = Workspace:GetDescendants()
+    for i, obj in ipairs(list) do
+        tryAddObject(obj)
+        if i % 400 == 0 then task.wait() end
+    end
+end)
+
+local function refreshCaches()
+    -- No-op: handled by DescendantAdded/Removing
 end
 
 --// FOV Circle
